@@ -202,6 +202,10 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;bac
 /* textarea / text input */
 textarea,input[type=text],input[type=time],input[type=date],input[type=password]{width:100%;padding:14px;background:var(--bg-2);border:1.5px solid var(--border);border-radius:var(--radius-sm);transition:var(--t);font-size:16px}
 textarea:focus,input[type=text]:focus,input[type=time]:focus,input[type=date]:focus,input[type=password]:focus{border-color:var(--teal);outline:none}
+/* v1.33.0 : menus et champs numeriques des fenetres (palier, doses) lisibles, fond sombre comme les autres champs */
+.modal select,.modal input[type=number]{width:100%;padding:14px;background:var(--bg-2);color:var(--text);border:1.5px solid var(--border);border-radius:var(--radius-sm);transition:var(--t);font-size:16px;color-scheme:dark}
+.modal select:focus,.modal input[type=number]:focus{border-color:var(--teal);outline:none}
+.modal select option{background:var(--bg-2);color:var(--text)}
 textarea{min-height:100px;resize:vertical;font-family:inherit}
 
 /* recap */
@@ -635,7 +639,7 @@ html.pin-cover .app,html.pin-cover .fab,html.pin-cover .modal-bg{visibility:hidd
 
     <div class="settings-section">
       <h3>Traitements</h3>
-      <p class="help">Paliers datés. Ils posent les repères ambrés des courbes et du Journal, et la dose de venlafaxine pré-remplie le soir suit le dernier palier. Partagés entre tes appareils par la synchro.</p>
+      <p class="help">Paliers datés. Ils posent les repères ambrés des courbes et du Journal, et les doses de venlafaxine et de sertraline pré-remplies le soir suivent le dernier palier. Partagés entre tes appareils par la synchro.</p>
       <div id="treatments-list"></div>
       <div class="actions" style="margin-top:12px">
         <button class="btn btn-secondary" id="btn-add-treatment">Ajouter un palier</button>
@@ -746,7 +750,7 @@ html.pin-cover .app,html.pin-cover .fab,html.pin-cover .modal-bg{visibility:hidd
    Architecture: vues, état, storage, entry guidée, stats, export
    ============================================================ */
 
-const VERSION = '1.32.0';
+const VERSION = '1.33.0';
 const STORAGE_DATA = 'tracker_v1_data';
 
 /* ===== ÉTAT GLOBAL ===== */
@@ -798,6 +802,8 @@ function loadData(){
     const _seed = seedTreatments(state.data.treatments);
     const _seeded = _seed.changed;
     if(_seeded) state.data.treatments = _seed.list;
+    // v1.33.0 : paliers saisis en "Autre" nommes Sertraline -> vraie molecule (synchronise)
+    const _sertraConv = convertNamedTreatments(state.data.treatments, 'sertraline', new Date().toISOString());
     // Horodatages par session (synchro) : reprise depuis created_at pour l'existant
     (state.data.entries || []).forEach(en => {
       if(en.morning_updated_at === undefined) en.morning_updated_at = en.morning_done ? (en.created_at || '') : '';
@@ -824,7 +830,7 @@ function loadData(){
         _renamed = true;
       }
     });
-    if(_renamed || _resoPurged || _seeded) saveData();
+    if(_renamed || _resoPurged || _seeded || _sertraConv) saveData();
   }catch(e){
     console.error('Corrupted data, resetting', e);
     // Garder la donnee brute corrompue pour une eventuelle recuperation manuelle
@@ -903,6 +909,7 @@ const FIELD_DEFS = {
   paroxetine_mg: {type:'number-mg', label:"Dose de paroxétine prise (mg)"},
   mianserine_mg: {type:'number-mg', label:"Dose de miansérine prise (mg). Traitement arrêté le 20/07/2026 : saisie retirée, historique conservé"},
   venlafaxine_mg: {type:'number-mg', label:"Dose de venlafaxine prise le matin (mg). Traitement débuté le 10/08/2026"},
+  sertraline_mg: {type:'number-mg', label:"Dose de sertraline prise le matin (mg). Traitement débuté le 28/11/2026"},
   oxazepam_mg: {type:'number-mg', label:"Dose totale d'oxazépam prise (mg)"},
   energy: {type:'integer-0-10', label:"Énergie du jour, bilan (0=épuisé, 10=disponible)"},
   anxiety: {type:'integer-0-10', label:"Anxiété du jour, bilan (0=aucune, 10=très intense)"},
@@ -1266,7 +1273,7 @@ const EVENING_MINIMAL_STEPS = ['energy', 'anxiety', 'suicidal', 'mood_evening', 
 
 /* Listes officielles des champs par session (source unique : blankEntry) */
 const MORNING_FIELDS = ['sleep_bedtime','sleep_waketime','sleep_duration_min','night_awake_min','sleep_quality','wake_count','dream_quality','nightmare','nightmare_note','mood_morning','brain_fog_morning','energy_morning','note_morning','weight_kg'];
-const EVENING_FIELDS = ['paroxetine_mg','mianserine_mg','venlafaxine_mg','oxazepam_mg','energy','anxiety','brain_fog','blunting','libido','onan_count','mood_evening','suicidal','suicidal_note','rgo','rgo_intensity','side_effects','side_effects_other','positive_feelings','cafes_count','alcohol_units','gaviscon_doses','pantoprazole_doses','ltyrosine_mg','activities','adhoc_persons','physical_activity','social_media_min','activities_other','activities_note','notable_event','notable_event_text','free_note'];
+const EVENING_FIELDS = ['paroxetine_mg','mianserine_mg','venlafaxine_mg','sertraline_mg','oxazepam_mg','energy','anxiety','brain_fog','blunting','libido','onan_count','mood_evening','suicidal','suicidal_note','rgo','rgo_intensity','side_effects','side_effects_other','positive_feelings','cafes_count','alcohol_units','gaviscon_doses','pantoprazole_doses','ltyrosine_mg','activities','adhoc_persons','physical_activity','social_media_min','activities_other','activities_note','notable_event','notable_event_text','free_note'];
 
 function _stamp(e, key){ return (e && e[key]) ? e[key] : ''; }
 
@@ -1525,10 +1532,32 @@ function fmtMg(v){
 }
 
 /* ===== TREAT-PURE-BEGIN ===== Paliers de traitement editables (v1.28.0)
-   state.data.treatments = [{id, date, molecule:'venlafaxine'|'oxazepam'|'autre', name, mg (nombre ou null),
+   state.data.treatments = [{id, date, molecule:'venlafaxine'|'sertraline'|'oxazepam'|'autre', name, mg (nombre ou null),
    note, updated_at, deleted}]. Synchronises. Ils posent les reperes ambres ET pilotent la dose de
    venlafaxine pre-remplie (dernier palier dont la date <= jour saisi ; aucun palier = 0). */
-const TREATMENT_MOLECULES = {venlafaxine: 'Venlafaxine', oxazepam: 'Oxazépam', autre: 'Autre'};
+const TREATMENT_MOLECULES = {venlafaxine: 'Venlafaxine', sertraline: 'Sertraline', oxazepam: 'Oxazépam', autre: 'Autre'};
+// Molecules saisies chaque soir avec dose pre-remplie depuis les paliers (v1.33.0)
+const DAILY_MEDS = [
+  {molecule: 'venlafaxine', field: 'venlafaxine_mg', inputId: 'm-venla', step: 37.5, desc: 'Le matin'},
+  {molecule: 'sertraline',  field: 'sertraline_mg',  inputId: 'm-sertra', step: 25, desc: 'Le matin'}
+];
+// Paliers 'Autre' dont le nom est celui d'une molecule connue -> cette molecule. Renvoie le nombre converti.
+function convertNamedTreatments(list, molecule, now){
+  let n = 0;
+  (list || []).forEach(t => {
+    if(!t || t.deleted || t.molecule !== 'autre' || typeof t.mg !== 'number') return;
+    const nm = String(t.name || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    if(nm !== molecule) return;
+    t.molecule = molecule; t.name = ''; t.updated_at = now; n++;
+  });
+  return n;
+}
+// Une molecule quotidienne s'affiche a la saisie si son palier du jour est > 0 ou si une dose est deja notee
+function dailyMedVisible(list, med, date, value){
+  if(typeof value === 'number' && value > 0) return true;
+  const v = treatmentDoseFor(list, med.molecule, date);
+  return typeof v === 'number' && v > 0;
+}
 const TREATMENT_SEED_STAMP = '2026-10-01T00:00:00.000Z';
 const TREATMENT_SEEDS = [
   {id: 'seed-venla-2026-08-10', date: '2026-08-10', molecule: 'venlafaxine', name: '', mg: 37.5,  note: '', updated_at: TREATMENT_SEED_STAMP, deleted: false},
@@ -1608,6 +1637,11 @@ function venlafaxineDefaultDose(date){
   const v = treatmentDoseFor(state.data && state.data.treatments, 'venlafaxine', date || logicalDateStr());
   return v === null ? 0 : v;
 }
+// Dose de sertraline pre-remplie (v1.33.0), meme principe
+function sertralineDefaultDose(date){
+  const v = treatmentDoseFor(state.data && state.data.treatments, 'sertraline', date || logicalDateStr());
+  return v === null ? 0 : v;
+}
 
 function blankEntry(date){
   return {
@@ -1637,6 +1671,7 @@ function blankEntry(date){
     paroxetine_mg: 0, // traitement termine : plus de saisie, champ conserve pour l'historique
     mianserine_mg: 0, // traitement arrete le 20/07/2026 : plus de saisie, champ conserve pour l'historique
     venlafaxine_mg: venlafaxineDefaultDose(date),
+    sertraline_mg: sertralineDefaultDose(date),
     oxazepam_mg: 0,
     energy: null,
     anxiety: null,
@@ -1700,7 +1735,7 @@ window.applyEntryDate = function(){
   renderEntryStep();
 };
 /* Champs non poses en saisie minimale : vides (null), pas de faux zeros.
-   Exception voulue : la venlafaxine reste a la dose par defaut (routine quotidienne). */
+   Exception voulue : venlafaxine et sertraline restent a la dose par defaut (routine quotidienne). */
 const MINIMAL_NULL_FIELDS = ['oxazepam_mg','brain_fog','blunting','libido','onan_count','rgo','rgo_intensity','cafes_count','alcohol_units','gaviscon_doses','pantoprazole_doses','ltyrosine_mg','physical_activity','social_media_min'];
 function startMinimalEvening(){
   MINIMAL_NULL_FIELDS.forEach(f => { state.entryDraft[f] = null; });
@@ -2077,17 +2112,19 @@ function buildStep(step){
     const w = stepWrap(idx, "Doses prises aujourd'hui", "");
     const grid = document.createElement('div');
     grid.className = 'meds-grid';
-    grid.innerHTML = `
+    // v1.33.0 : seules les molecules en cours ce jour-la (ou deja notees) sont proposees
+    const shownMeds = DAILY_MEDS.filter(m => dailyMedVisible(state.data.treatments, m, d.date, d[m.field]));
+    grid.innerHTML = shownMeds.map(m => `
       <div class="med-row">
-        <div class="name"><span>Venlafaxine</span></div>
-        <div class="desc">Le matin</div>
+        <div class="name"><span>${TREATMENT_MOLECULES[m.molecule]}</span></div>
+        <div class="desc">${m.desc}</div>
         <div class="num-input">
-          <button onclick="medAdjust('venlafaxine_mg',-37.5)">−</button>
-          <input type="number" id="m-venla" value="${d.venlafaxine_mg ?? ''}" min="0" step="37.5">
+          <button onclick="medAdjust('${m.field}',-${m.step})">−</button>
+          <input type="number" id="${m.inputId}" value="${d[m.field] ?? ''}" min="0" step="${m.step}">
           <span class="unit">mg</span>
-          <button onclick="medAdjust('venlafaxine_mg',37.5)">+</button>
+          <button onclick="medAdjust('${m.field}',${m.step})">+</button>
         </div>
-      </div>
+      </div>`).join('') + `
       <div class="med-row">
         <div class="name"><span>Oxazépam</span></div>
         <div class="desc">Total de la journée (5 mg = ½ cp, 10 mg = 1 cp)</div>
@@ -2101,7 +2138,7 @@ function buildStep(step){
     `;
     w.appendChild(grid);
     setTimeout(()=>{
-      document.getElementById('m-venla').oninput = e=>{ d.venlafaxine_mg = parseFloat(e.target.value)||0; };
+      shownMeds.forEach(m => { const inp = document.getElementById(m.inputId); if(inp) inp.oninput = e=>{ d[m.field] = parseFloat(e.target.value)||0; }; });
       document.getElementById('m-oxa').oninput = e=>{ d.oxazepam_mg = parseFloat(e.target.value)||0; };
     },0);
     return w;
@@ -2682,6 +2719,7 @@ if(step === 'positive_feelings'){
     } else {
       rows = [['Date', formatDate(d.date)]];
       if(d.venlafaxine_mg) rows.push(['Venlafaxine', `${fmtMg(d.venlafaxine_mg)} mg`]);
+      if(d.sertraline_mg) rows.push(['Sertraline', `${fmtMg(d.sertraline_mg)} mg`]);
       if(d.mianserine_mg) rows.push(['Miansérine', `${d.mianserine_mg} mg`]);
       if(typeof d.oxazepam_mg === 'number') rows.push(['Oxazépam', `${d.oxazepam_mg} mg`]);
       if(typeof d.energy === 'number') rows.push(['Énergie globale', `${d.energy}/10`]);
@@ -2728,7 +2766,8 @@ if(step === 'positive_feelings'){
 window.medAdjust = function(field, delta){
   const d = state.entryDraft;
   d[field] = Math.max(0, (d[field]||0) + delta);
-  const inp = document.getElementById(field === 'paroxetine_mg' ? 'm-parox' : field === 'venlafaxine_mg' ? 'm-venla' : 'm-oxa');
+  const dm = DAILY_MEDS.find(m => m.field === field);
+  const inp = document.getElementById(field === 'paroxetine_mg' ? 'm-parox' : dm ? dm.inputId : 'm-oxa');
   if(inp) inp.value = d[field];
 };
 
@@ -3068,7 +3107,7 @@ function formatStepValue(e, step){
     case 'energy_morning': return e.energy_morning != null ? `${e.energy_morning}/10` : dash;
     case 'weight': return e.weight_kg != null ? `${e.weight_kg} kg` : dash;
     case 'note_morning': return e.note_morning ? `"${e.note_morning.slice(0,35)}${e.note_morning.length>35?'…':''}"` : dash;
-    case 'meds': { const m=[]; if(e.paroxetine_mg) m.push('Parox. '+e.paroxetine_mg+'mg'); if(e.mianserine_mg) m.push('Mians. '+e.mianserine_mg+'mg'); if(e.venlafaxine_mg) m.push('Venla. '+fmtMg(e.venlafaxine_mg)+'mg'); if(typeof e.oxazepam_mg==='number') m.push('Oxa. '+e.oxazepam_mg+'mg'); return m.length ? m.join(' · ') : dash; }
+    case 'meds': { const m=[]; if(e.paroxetine_mg) m.push('Parox. '+e.paroxetine_mg+'mg'); if(e.mianserine_mg) m.push('Mians. '+e.mianserine_mg+'mg'); if(e.venlafaxine_mg) m.push('Venla. '+fmtMg(e.venlafaxine_mg)+'mg'); if(e.sertraline_mg) m.push('Sertra. '+fmtMg(e.sertraline_mg)+'mg'); if(typeof e.oxazepam_mg==='number') m.push('Oxa. '+e.oxazepam_mg+'mg'); return m.length ? m.join(' · ') : dash; }
     case 'energy': return e.energy != null ? `${e.energy}/10` : dash;
     case 'anxiety': return e.anxiety != null ? `${e.anxiety}/10` : dash;
     case 'brain_fog': return e.brain_fog != null ? `${e.brain_fog}/10` : dash;
@@ -3165,6 +3204,7 @@ function journalChips(e){
   if(typeof e.paroxetine_mg === 'number' && e.paroxetine_mg) meds.push('Parox. ' + e.paroxetine_mg + 'mg');
   if(typeof e.mianserine_mg === 'number' && e.mianserine_mg) meds.push('Mians. ' + e.mianserine_mg + 'mg');
   if(typeof e.venlafaxine_mg === 'number' && e.venlafaxine_mg) meds.push('Venla. ' + fmtMg(e.venlafaxine_mg) + 'mg');
+  if(typeof e.sertraline_mg === 'number' && e.sertraline_mg) meds.push('Sertra. ' + fmtMg(e.sertraline_mg) + 'mg');
   if(typeof e.oxazepam_mg === 'number' && e.oxazepam_mg) meds.push('Oxa. ' + e.oxazepam_mg + 'mg');
   if(meds.length) add('Médicaments', meds.join(' · '));
   if(e.suicidal && e.suicidal !== 'aucune') add('Pensées suic.', suicidalLabel(e.suicidal), jSuicidalColor(e.suicidal));
@@ -3850,6 +3890,7 @@ function tendGetSleepQuality(e){ return (e.morning_done && typeof e.sleep_qualit
 const TEND_LIBIDO_SCORE = {absente: 0, diminuee: 1, normale: 2, exacerbee: 3};
 const TEND_SUICIDAL_SCORE = {aucune: 0, fugaces: 1, presentes: 2, intenses: 3};
 function tendGetVenla(e){ return (e.evening_done && typeof e.venlafaxine_mg === 'number') ? e.venlafaxine_mg : null; }
+function tendGetSertra(e){ return (e.evening_done && typeof e.sertraline_mg === 'number') ? e.sertraline_mg : null; }
 function tendGetOxa(e){ return (e.evening_done && typeof e.oxazepam_mg === 'number') ? e.oxazepam_mg : null; }
 function tendGetLibido(e){ return (e.evening_done && Object.prototype.hasOwnProperty.call(TEND_LIBIDO_SCORE, e.libido)) ? TEND_LIBIDO_SCORE[e.libido] : null; }
 function tendGetSuicidal(e){ return (e.evening_done && Object.prototype.hasOwnProperty.call(TEND_SUICIDAL_SCORE, e.suicidal)) ? TEND_SUICIDAL_SCORE[e.suicidal] : null; }
@@ -3906,6 +3947,7 @@ const TEND_METRICS = [
   {key:'physical', label:'Activité physique (0 sédentaire, 3 cardio)', color:'#a3d65c', getter: tendGetPhysical, yMin:0, yMax:3, step:1, fmt: TEND_FMT.scale(['Sédentaire','Légèrement actif','Actif','Cardio'])},
   {key:'social',   label:'Réseaux sociaux (h)',            color:'#7c8cff', getter: tendGetSocialHours,  yMin:0,  yMax:3, fmt: (v) => TEND_FMT.hours(v)},
   {key:'venla',    label:'Venlafaxine (mg)',               color:'#ff6fae', getter: tendGetVenla,        yMin:0,  yMax:150, alwaysRaw:true, stepped:true, fmt: (v) => TEND_FMT.mg(v)},
+  {key:'sertra',   label:'Sertraline (mg)',                color:'#ffd166', getter: tendGetSertra,       yMin:0,  yMax:100, alwaysRaw:true, stepped:true, fmt: (v) => TEND_FMT.mg(v)},
   {key:'oxa',      label:'Oxazépam (mg)',                  color:'#36c2f0', getter: tendGetOxa,          yMin:0,  yMax:10,  alwaysRaw:true, fmt: (v) => TEND_FMT.mg(v)},
   {key:'weight',   label:'Poids (kg)',                     color:'#4a9eff', getter: tendGetWeight,       yMin:60, yMax:85, connect:true, fmt: (v) => TEND_FMT.kg(v)}
 ];
@@ -5240,9 +5282,11 @@ function renderSettings(){
   // Defaults display
   const dd = document.getElementById('defaults-display');
   const def = state.data.settings.defaults;
-  const curVenla = treatmentCurrent(state.data.treatments, 'venlafaxine', logicalDateStr());
-  dd.innerHTML = `
-    <div style="font-size:13px;color:var(--text-dim);margin:6px 0">Venlafaxine : <strong style="color:var(--text)">${curVenla ? fmtMg(curVenla.mg) + ' mg' : 'aucun palier'}</strong>${curVenla ? ' <span style="font-size:12px;color:var(--text-faint)">(palier du ' + escapeHtml(formatDate(curVenla.date)) + ', voir Traitements)</span>' : ''}</div>
+  const curLine = (mol) => {
+    const c = treatmentCurrent(state.data.treatments, mol, logicalDateStr());
+    return `<div style="font-size:13px;color:var(--text-dim);margin:6px 0">${TREATMENT_MOLECULES[mol]} : <strong style="color:var(--text)">${c ? fmtMg(c.mg) + ' mg' : 'aucun palier'}</strong>${c ? ' <span style="font-size:12px;color:var(--text-faint)">(palier du ' + escapeHtml(formatDate(c.date)) + ', voir Traitements)</span>' : ''}</div>`;
+  };
+  dd.innerHTML = DAILY_MEDS.map(m => curLine(m.molecule)).join('') + `
     <div style="font-size:13px;color:var(--text-dim);margin:6px 0">Oxazépam : <strong style="color:var(--text)">${def.oxazepam_mg} mg</strong></div>
   `;
   renderTreatmentsSettings();
@@ -5302,7 +5346,7 @@ function editDefaults(){
   const def = state.data.settings.defaults;
   const html = `
     <h3>Doses par défaut</h3>
-    <p>Valeurs pré-remplies à chaque nouvelle saisie. La venlafaxine suit les paliers de la section Traitements.</p>
+    <p>Valeurs pré-remplies à chaque nouvelle saisie. La venlafaxine et la sertraline suivent les paliers de la section Traitements.</p>
     <div style="margin-bottom:18px">
       <label style="font-size:12px;color:var(--text-faint)">Oxazépam (mg)</label>
       <input type="number" id="def-oxa" value="${def.oxazepam_mg}" min="0" step="5">
@@ -5349,42 +5393,52 @@ function renderTreatmentsSettings(){
   renderDoseCheck();
 }
 
-// Controle des doses passees : liste les soirs dont la dose de venlafaxine differe du palier
+// Controle des doses passees : liste les soirs dont la dose differe du palier (venlafaxine, sertraline)
+function allDoseMismatches(){
+  const out = [];
+  DAILY_MEDS.forEach(m => {
+    treatmentDoseMismatches(state.data.entries, state.data.treatments, m.molecule, m.field)
+      .forEach(x => { x.field = m.field; x.name = TREATMENT_MOLECULES[m.molecule].toLowerCase(); out.push(x); });
+  });
+  return out.sort((a, b) => a.date.localeCompare(b.date) || a.field.localeCompare(b.field));
+}
 function renderDoseCheck(){
   const box = document.getElementById('treatments-check');
   if(!box) return;
-  const mm = treatmentDoseMismatches(state.data.entries, state.data.treatments, 'venlafaxine', 'venlafaxine_mg');
+  const mm = allDoseMismatches();
+  const nDays = new Set(mm.map(m => m.date)).size;
   let undo = null;
   try{ undo = JSON.parse(localStorage.getItem(ALIGN_BACKUP_KEY)); }catch(e){ undo = null; }
   const undoBtn = (undo && Array.isArray(undo.changes) && undo.changes.length)
     ? '<button class="btn btn-secondary" style="margin-top:8px;padding:6px 10px;font-size:12px;min-height:0" onclick="undoAlignDoses()">Annuler le dernier alignement (' + undo.changes.length + ' jour' + (undo.changes.length > 1 ? 's' : '') + ')</button>'
     : '';
   if(mm.length === 0){
-    box.innerHTML = '<div class="tr-check ok">Toutes les doses de venlafaxine saisies correspondent aux paliers.</div>' + undoBtn;
+    box.innerHTML = '<div class="tr-check ok">Toutes les doses saisies correspondent aux paliers.</div>' + undoBtn;
     return;
   }
-  box.innerHTML = '<div class="tr-check warn"><strong>' + mm.length + ' jour' + (mm.length > 1 ? 's ont' : ' a') + ' une dose de venlafaxine différente du palier.</strong>'
-    + '<ul>' + mm.map(m => '<li>' + escapeHtml(formatDate(m.date)) + ' : noté ' + fmtMg(m.recorded) + ' mg, palier ' + fmtMg(m.expected) + ' mg</li>').join('') + '</ul>'
-    + '<button class="btn btn-primary" style="padding:8px 14px;font-size:13px;min-height:0" onclick="alignDoses()">Aligner ' + (mm.length > 1 ? 'ces ' + mm.length + ' jours' : 'ce jour') + '</button>'
+  box.innerHTML = '<div class="tr-check warn"><strong>' + nDays + ' jour' + (nDays > 1 ? 's ont' : ' a') + ' une dose différente du palier.</strong>'
+    + '<ul>' + mm.map(m => '<li>' + escapeHtml(formatDate(m.date)) + ', ' + m.name + ' : noté ' + fmtMg(m.recorded) + ' mg, palier ' + fmtMg(m.expected) + ' mg</li>').join('') + '</ul>'
+    + '<button class="btn btn-primary" style="padding:8px 14px;font-size:13px;min-height:0" onclick="alignDoses()">Aligner ' + (nDays > 1 ? 'ces ' + nDays + ' jours' : 'ce jour') + '</button>'
     + '</div>' + undoBtn;
 }
 
 window.alignDoses = async function(){
-  const mm = treatmentDoseMismatches(state.data.entries, state.data.treatments, 'venlafaxine', 'venlafaxine_mg');
+  const mm = allDoseMismatches();
   if(mm.length === 0){ renderDoseCheck(); return; }
   const now = new Date().toISOString();
   const changes = [];
   mm.forEach(m => {
     const e = state.data.entries.find(x => x.id === m.id);
     if(!e) return;
-    changes.push({id: e.id, date: e.date, from: e.venlafaxine_mg, to: m.expected});
-    e.venlafaxine_mg = m.expected;
+    changes.push({id: e.id, date: e.date, field: m.field, from: e[m.field], to: m.expected});
+    e[m.field] = m.expected;
     e.evening_updated_at = now; // pour que la correction gagne aussi sur l'autre appareil
   });
   try{ localStorage.setItem(ALIGN_BACKUP_KEY, JSON.stringify({saved_at: now, changes: changes})); }catch(e){}
   await saveData();
   renderDoseCheck();
-  toast(changes.length + ' jour' + (changes.length > 1 ? 's alignés.' : ' aligné.'), 'success');
+  const nAl = new Set(changes.map(c => c.date)).size;
+  toast(nAl + ' jour' + (nAl > 1 ? 's alignés.' : ' aligné.'), 'success');
 };
 
 window.undoAlignDoses = async function(){
@@ -5396,7 +5450,7 @@ window.undoAlignDoses = async function(){
   undo.changes.forEach(c => {
     const e = state.data.entries.find(x => x.id === c.id);
     if(!e) return;
-    e.venlafaxine_mg = c.from;
+    e[c.field || 'venlafaxine_mg'] = c.from; // anciennes sauvegardes : venlafaxine seule
     e.evening_updated_at = now;
     n++;
   });
@@ -5412,7 +5466,7 @@ function treatmentForm(t){
   const lab = 'font-size:12px;color:var(--text-faint)';
   return '<h3>' + (t ? 'Modifier le palier' : 'Nouveau palier') + '</h3>'
     + '<div style="margin-bottom:12px"><label style="' + lab + '">Date</label><input type="date" id="tr-date" value="' + escapeHtml(t ? t.date : logicalDateStr()) + '"></div>'
-    + '<div style="margin-bottom:12px"><label style="' + lab + '">Molécule</label><select id="tr-mol">' + opt('venlafaxine', 'Venlafaxine') + opt('oxazepam', 'Oxazépam') + opt('autre', 'Autre') + '</select></div>'
+    + '<div style="margin-bottom:12px"><label style="' + lab + '">Molécule</label><select id="tr-mol">' + opt('venlafaxine', 'Venlafaxine') + opt('sertraline', 'Sertraline') + opt('oxazepam', 'Oxazépam') + opt('autre', 'Autre') + '</select></div>'
     + '<div style="margin-bottom:12px;display:' + (mol === 'autre' ? 'block' : 'none') + '" id="tr-name-wrap"><label style="' + lab + '">Nom</label><input type="text" id="tr-name" value="' + escapeHtml(t && t.name ? t.name : '') + '" placeholder="Molécule ou repère"></div>'
     + '<div style="margin-bottom:12px"><label style="' + lab + '">Dose (mg)<span id="tr-dose-hint">' + (mol === 'autre' ? ', facultative' : ', 0 = arrêt') + '</span></label><input type="number" id="tr-mg" min="0" step="any" value="' + (t && typeof t.mg === 'number' ? t.mg : '') + '"></div>'
     + '<div style="margin-bottom:18px"><label style="' + lab + '">Note (facultative)</label><input type="text" id="tr-note" value="' + escapeHtml(t && t.note ? t.note : '') + '"></div>'
@@ -5563,7 +5617,7 @@ function exportJSON(){
 }
 
 function exportCSV(){
-  const cols = ['date','morning_done','evening_done','sleep_bedtime','sleep_waketime','sleep_duration_min','night_awake_min','sleep_quality','wake_count','dream_quality','nightmare','nightmare_note','mood_morning','brain_fog_morning','energy_morning','note_morning','weight_kg','paroxetine_mg','mianserine_mg','venlafaxine_mg','oxazepam_mg','energy','anxiety','brain_fog','blunting','libido','onan_count','mood_evening','suicidal','suicidal_note','rgo','rgo_intensity','side_effects','side_effects_other','positive_feelings','cafes_count','alcohol_units','gaviscon_doses','pantoprazole_doses','ltyrosine_mg','physical_activity','social_media_min','activities','adhoc_persons','activities_other','activities_note','notable_event','notable_event_text','free_note'];
+  const cols = ['date','morning_done','evening_done','sleep_bedtime','sleep_waketime','sleep_duration_min','night_awake_min','sleep_quality','wake_count','dream_quality','nightmare','nightmare_note','mood_morning','brain_fog_morning','energy_morning','note_morning','weight_kg','paroxetine_mg','mianserine_mg','venlafaxine_mg','sertraline_mg','oxazepam_mg','energy','anxiety','brain_fog','blunting','libido','onan_count','mood_evening','suicidal','suicidal_note','rgo','rgo_intensity','side_effects','side_effects_other','positive_feelings','cafes_count','alcohol_units','gaviscon_doses','pantoprazole_doses','ltyrosine_mg','physical_activity','social_media_min','activities','adhoc_persons','activities_other','activities_note','notable_event','notable_event_text','free_note'];
   const header = cols.join(';');
   const rows = state.data.entries.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(e =>
     cols.map(c => csvEscape(e[c])).join(';')
@@ -5623,7 +5677,7 @@ function exportMarkdown(){
     }
     if(e.evening_done){
       md += `**Soir**\n`;
-      { const doses = []; if(e.paroxetine_mg) doses.push(`paroxétine ${e.paroxetine_mg}mg`); if(e.mianserine_mg) doses.push(`miansérine ${e.mianserine_mg}mg`); if(e.venlafaxine_mg) doses.push(`venlafaxine ${fmtMg(e.venlafaxine_mg)}mg`); if(typeof e.oxazepam_mg==='number') doses.push(`oxazépam ${e.oxazepam_mg}mg`); if(doses.length) md += `- Doses : ${doses.join(', ')}\n`; }
+      { const doses = []; if(e.paroxetine_mg) doses.push(`paroxétine ${e.paroxetine_mg}mg`); if(e.mianserine_mg) doses.push(`miansérine ${e.mianserine_mg}mg`); if(e.venlafaxine_mg) doses.push(`venlafaxine ${fmtMg(e.venlafaxine_mg)}mg`); if(e.sertraline_mg) doses.push(`sertraline ${fmtMg(e.sertraline_mg)}mg`); if(typeof e.oxazepam_mg==='number') doses.push(`oxazépam ${e.oxazepam_mg}mg`); if(doses.length) md += `- Doses : ${doses.join(', ')}\n`; }
       { const conso = []; if(typeof e.cafes_count==='number') conso.push(`Cafés ${e.cafes_count}`); if(typeof e.alcohol_units==='number') conso.push(`Alcool ${e.alcohol_units}`); if(e.gaviscon_doses) conso.push('Gaviscon '+e.gaviscon_doses); if(e.pantoprazole_doses) conso.push('Panto. '+e.pantoprazole_doses); if(e.ltyrosine_mg) conso.push('L-Tyr '+e.ltyrosine_mg+'mg'); if(conso.length) md += `- ${conso.join(' · ')}\n`; }
       { const st = []; if(typeof e.energy==='number') st.push(`Énergie ${e.energy}/10`); if(typeof e.anxiety==='number') st.push(`Anxiété ${e.anxiety}/10`); if(typeof e.brain_fog==='number') st.push(`Brouillard ${e.brain_fog}/10`); if(typeof e.blunting==='number') st.push(`Attachement ${e.blunting > 0 ? '+' : ''}${e.blunting}`); if(e.libido) st.push(`Libido ${libidoLabel(e.libido)}`); if(e.onan_count) st.push(`Onan. ${e.onan_count}`); if(st.length) md += `- ${st.join(' · ')}\n`; }
       if(typeof e.mood_evening==='number') md += `- Humeur : ${e.mood_evening}/10\n`;
@@ -5885,6 +5939,7 @@ function exportPDF(){
       if(e.paroxetine_mg)      medsArr.push('Paroxétine '+e.paroxetine_mg+'mg');
       if(e.mianserine_mg)      medsArr.push('Miansérine '+e.mianserine_mg+'mg');
       if(e.venlafaxine_mg)     medsArr.push('Venlafaxine '+fmtMg(e.venlafaxine_mg)+'mg');
+      if(e.sertraline_mg)      medsArr.push('Sertraline '+fmtMg(e.sertraline_mg)+'mg');
       if(e.oxazepam_mg)        medsArr.push('Oxazépam '+e.oxazepam_mg+'mg');
       if(e.gaviscon_doses)     medsArr.push('Gaviscon ×'+e.gaviscon_doses);
       if(e.pantoprazole_doses) medsArr.push('Pantoprazole ×'+e.pantoprazole_doses);
