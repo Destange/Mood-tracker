@@ -214,6 +214,9 @@ textarea{min-height:100px;resize:vertical;font-family:inherit}
 .recap-row:last-child{border-bottom:none}
 .recap-row .k{color:var(--text-faint)}
 .recap-row .v{color:var(--text);font-weight:500;text-align:right;max-width:60%}
+/* v1.33.1 : textes libres (notes, evenement) en bloc pleine largeur sous le libelle, aligne a gauche */
+.recap-row.recap-row-text{flex-direction:column;gap:6px}
+.recap-row.recap-row-text .v{text-align:left;max-width:none;font-weight:400;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* === HISTORY === */
 .history-list{display:flex;flex-direction:column;gap:10px}
@@ -750,7 +753,7 @@ html.pin-cover .app,html.pin-cover .fab,html.pin-cover .modal-bg{visibility:hidd
    Architecture: vues, état, storage, entry guidée, stats, export
    ============================================================ */
 
-const VERSION = '1.33.0';
+const VERSION = '1.33.1';
 const STORAGE_DATA = 'tracker_v1_data';
 
 /* ===== ÉTAT GLOBAL ===== */
@@ -2754,7 +2757,7 @@ if(step === 'positive_feelings'){
     }
     rows.forEach(([k,v])=>{
       const r = document.createElement('div');
-      r.className = 'recap-row';
+      r.className = (k === 'Note' || k === 'Événement') ? 'recap-row recap-row-text' : 'recap-row';
       r.innerHTML = `<span class="k">${k}</span><span class="v">${escapeHtml(String(v))}</span>`;
       grid.appendChild(r);
     });
