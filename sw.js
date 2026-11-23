@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-tracker-v49';
+const CACHE_NAME = 'life-tracker-v50';
 
 const ASSETS = [
   '/Mood-tracker/',
